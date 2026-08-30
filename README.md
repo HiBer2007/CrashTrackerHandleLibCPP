@@ -64,6 +64,10 @@ cmake --build build --config Release
   从 [CrashTracker](https://github.com/HiBer2007/CrashTracker) 仓库构建或 Releases 获取。
 - 报告目录结构：`crash-report/<date_time>/crash_<ts>.dmp|.trace|.meta` + `crash_signal.txt`。
 
+## 文档
+
+- `usage.md` — 使用文档（快速开始 / 公共 API / 典型用法 / 注意事项）
+
 ## 许可证
 
 LGPL-2.1（GNU Lesser General Public License v2.1），见 `LICENSE`。
