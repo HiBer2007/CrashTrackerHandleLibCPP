@@ -1,0 +1,8 @@
+build/
+build_*/
+cmake-build-*/
+*.log
+crash-report/
+*.dmp
+*.trace
+.vs/
