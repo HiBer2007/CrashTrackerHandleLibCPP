@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "crash_reporter.h"
 
 #ifdef _WIN32
@@ -143,7 +144,7 @@ static void captureCallstack(const std::string& traceFile, EXCEPTION_POINTERS* e
 {
     if (!exceptionInfo || !exceptionInfo->ContextRecord) return;
 
-    std::ofstream f(traceFile);
+    std::ofstream f(std::filesystem::u8path(traceFile));
     if (!f.is_open()) return;
 
     HANDLE hProcess = GetCurrentProcess();
@@ -252,7 +253,7 @@ static void writeDumpAndLaunch(EXCEPTION_POINTERS* exceptionInfo)
         captureCallstack(traceFile, exceptionInfo);
 
         std::string metaFile = reportDir + "\\crash_" + timestamp + ".meta";
-        std::ofstream meta(metaFile);
+        std::ofstream meta(std::filesystem::u8path(metaFile));
         meta << g_appName << std::endl;
         if (!g_helpText.empty())
             meta << g_helpText;
@@ -265,7 +266,7 @@ static void writeDumpAndLaunch(EXCEPTION_POINTERS* exceptionInfo)
         meta.close();
 
         std::string sigPath = reportDir + "\\crash_signal.txt";
-        std::ofstream sig(sigPath);
+        std::ofstream sig(std::filesystem::u8path(sigPath));
         sig << dumpFile << "\n" << traceFile << std::endl;
         sig.close();
 
