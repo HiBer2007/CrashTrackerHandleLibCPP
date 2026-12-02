@@ -27,6 +27,26 @@ bool g_cliMode = false;
 
 // Forward whatever CrashTracker wrote to a pipe into our own console handle.
 // Heap-safe: PeekNamedPipe/ReadFile/WriteFile + stack buffer only.
+
+static std::wstring utf8ToWide(const std::string& value)
+{
+    int len = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+    if (len <= 1) return std::wstring();
+    std::wstring out(static_cast<size_t>(len - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, out.data(), len);
+    return out;
+}
+
+static std::string wideToUtf8(const wchar_t* value)
+{
+    if (!value) return std::string();
+    int len = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 1) return std::string();
+    std::string out(static_cast<size_t>(len - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value, -1, out.data(), len, nullptr, nullptr);
+    return out;
+}
+
 static void drainPipe(HANDLE hPipe, HANDLE hTarget)
 {
     if (hPipe == INVALID_HANDLE_VALUE || hPipe == nullptr) return;
@@ -55,22 +75,23 @@ static void drainPipe(HANDLE hPipe, HANDLE hTarget)
 // a separate AllocConsole window). Non-CLI mode keeps the plain GUI launch.
 static void launchCrashTracker(const char* dumpFile)
 {
-    char crashTool[MAX_PATH];
-    DWORD len = GetModuleFileNameA(nullptr, crashTool, MAX_PATH);
-    char* slash = len > 0 ? strrchr(crashTool, '\\') : nullptr;
-    if (slash) strcpy(slash + 1, "CrashTracker.exe");
-    else strcpy(crashTool, "CrashTracker.exe");
+    wchar_t crashToolW[MAX_PATH] = {};
+    DWORD len = GetModuleFileNameW(nullptr, crashToolW, MAX_PATH);
+    wchar_t* slash = len > 0 ? wcsrchr(crashToolW, L'\\') : nullptr;
+    if (slash) wcscpy_s(slash + 1, MAX_PATH - static_cast<size_t>(slash + 1 - crashToolW), L"CrashTracker.exe");
+    else wcscpy_s(crashToolW, L"CrashTracker.exe");
 
-    char cmd[MAX_PATH * 4];
+    const std::wstring dumpW = utf8ToWide(dumpFile);
+    wchar_t cmd[MAX_PATH * 6] = {};
     if (g_cliMode)
-        snprintf(cmd, sizeof(cmd), "\"%s\" --cli \"%s\"", crashTool, dumpFile);
+        swprintf_s(cmd, L"\"%ls\" --cli \"%ls\"", crashToolW, dumpW.c_str());
     else
-        snprintf(cmd, sizeof(cmd), "\"%s\" \"%s\"", crashTool, dumpFile);
+        swprintf_s(cmd, L"\"%ls\" \"%ls\"", crashToolW, dumpW.c_str());
 
     HANDLE hOutRead = INVALID_HANDLE_VALUE, hOutWrite = INVALID_HANDLE_VALUE;
     HANDLE hErrRead = INVALID_HANDLE_VALUE, hErrWrite = INVALID_HANDLE_VALUE;
 
-    STARTUPINFOA si = { sizeof(si) };
+    STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
     if (g_cliMode) {
         SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
@@ -90,7 +111,7 @@ static void launchCrashTracker(const char* dumpFile)
     }
 
     BOOL inherit = g_cliMode ? TRUE : FALSE;
-    if (CreateProcessA(nullptr, cmd, nullptr, nullptr, inherit, 0, nullptr, nullptr, &si, &pi)) {
+    if (CreateProcessW(nullptr, cmd, nullptr, nullptr, inherit, 0, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         if (g_cliMode && hOutRead != INVALID_HANDLE_VALUE) {
             CloseHandle(hOutWrite);
@@ -129,10 +150,10 @@ static void launchCrashTracker(const char* dumpFile)
 
 static std::string getExeDirectory()
 {
-    char buf[MAX_PATH];
-    DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    wchar_t buf[MAX_PATH] = {};
+    DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
     if (len > 0) {
-        std::string path(buf, len);
+        std::string path = wideToUtf8(buf);
         size_t pos = path.rfind('\\');
         if (pos != std::string::npos)
             return path.substr(0, pos);
@@ -150,16 +171,17 @@ static void captureCallstack(const std::string& traceFile, EXCEPTION_POINTERS* e
     HANDLE hProcess = GetCurrentProcess();
     HANDLE hThread = GetCurrentThread();
 
-    char exePath[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    std::string exeDir(exePath);
+    wchar_t exePathW[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePathW, MAX_PATH);
+    std::string exeDir = wideToUtf8(exePathW);
     size_t slash = exeDir.rfind('\\');
     if (slash != std::string::npos) exeDir = exeDir.substr(0, slash);
 
     std::string searchPath = exeDir + ";" + exeDir + "\\modules\\*";
 
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
-    SymInitialize(hProcess, searchPath.c_str(), TRUE);
+    std::wstring wsearch = utf8ToWide(searchPath);
+    SymInitializeW(hProcess, wsearch.c_str(), TRUE);
 
     CONTEXT ctx = *exceptionInfo->ContextRecord;
     STACKFRAME64 sf = {};
@@ -232,13 +254,14 @@ static void writeDumpAndLaunch(EXCEPTION_POINTERS* exceptionInfo)
 
     std::string timestamp = stem.str();
     std::string reportDir = g_dumpDir + "\\crash-report\\" + timestamp;
-    CreateDirectoryA((g_dumpDir + "\\crash-report").c_str(), nullptr);
-    CreateDirectoryA(reportDir.c_str(), nullptr);
+    std::error_code dirEc;
+    std::filesystem::create_directories(std::filesystem::u8path(g_dumpDir + "\\crash-report"), dirEc);
+    std::filesystem::create_directories(std::filesystem::u8path(reportDir), dirEc);
 
     std::string dumpFile = reportDir + "\\crash_" + timestamp + ".dmp";
     std::string traceFile = reportDir + "\\crash_" + timestamp + ".trace";
 
-    HANDLE hFile = CreateFileA(dumpFile.c_str(), GENERIC_WRITE, 0,
+    HANDLE hFile = CreateFileW(std::filesystem::u8path(dumpFile).c_str(), GENERIC_WRITE, 0,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
     if (hFile != INVALID_HANDLE_VALUE) {
@@ -307,9 +330,10 @@ static void writeCrtDumpHeapSafe(const wchar_t* message)
     char reportDir[MAX_PATH * 2];
     snprintf(crashRoot, sizeof(crashRoot), "%s\\crash-report",
         g_dumpDirFixedValid ? g_dumpDirFixed : ".");
-    CreateDirectoryA(crashRoot, nullptr);
+    std::error_code dirEc;
+    std::filesystem::create_directories(std::filesystem::u8path(crashRoot), dirEc);
     snprintf(reportDir, sizeof(reportDir), "%s\\%s", crashRoot, ts);
-    CreateDirectoryA(reportDir, nullptr);
+    std::filesystem::create_directories(std::filesystem::u8path(reportDir), dirEc);
 
     char dumpFile[MAX_PATH * 2];
     char traceFile[MAX_PATH * 2];
@@ -327,7 +351,7 @@ static void writeCrtDumpHeapSafe(const wchar_t* message)
     er.ExceptionAddress = (PVOID)ctx.Rip;
     EXCEPTION_POINTERS ep = { &er, &ctx };
 
-    HANDLE hFile = CreateFileA(dumpFile, GENERIC_WRITE, 0,
+    HANDLE hFile = CreateFileW(std::filesystem::u8path(dumpFile).c_str(), GENERIC_WRITE, 0,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile != INVALID_HANDLE_VALUE) {
         MINIDUMP_EXCEPTION_INFORMATION mei;
@@ -340,7 +364,7 @@ static void writeCrtDumpHeapSafe(const wchar_t* message)
     }
 
     {
-        HANDLE hTrace = CreateFileA(traceFile, GENERIC_WRITE, 0,
+        HANDLE hTrace = CreateFileW(std::filesystem::u8path(traceFile).c_str(), GENERIC_WRITE, 0,
             nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hTrace != INVALID_HANDLE_VALUE) {
             void* frames[64] = {};
@@ -357,7 +381,7 @@ static void writeCrtDumpHeapSafe(const wchar_t* message)
     }
 
     {
-        HANDLE hMeta = CreateFileA(metaFile, GENERIC_WRITE, 0,
+        HANDLE hMeta = CreateFileW(std::filesystem::u8path(metaFile).c_str(), GENERIC_WRITE, 0,
             nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hMeta != INVALID_HANDLE_VALUE) {
             auto wstr = [&](const char* s) {
@@ -392,7 +416,7 @@ static void writeCrtDumpHeapSafe(const wchar_t* message)
     {
         char sig[MAX_PATH * 4];
         snprintf(sig, sizeof(sig), "%s\n%s\n", dumpFile, traceFile);
-        HANDLE hSig = CreateFileA(sigFile, GENERIC_WRITE, 0,
+        HANDLE hSig = CreateFileW(std::filesystem::u8path(sigFile).c_str(), GENERIC_WRITE, 0,
             nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hSig != INVALID_HANDLE_VALUE) {
             DWORD written = 0;
